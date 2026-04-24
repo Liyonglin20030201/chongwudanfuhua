@@ -126,46 +126,10 @@ class DatabaseManager:
         )
         ''')
         
-        self._create_triggers(conn)
-        
         self._initialize_seed_data(cursor)
         
         conn.commit()
         conn.close()
-    
-    def _create_triggers(self, conn):
-        cursor = conn.cursor()
-        
-        cursor.execute('''
-        CREATE TRIGGER IF NOT EXISTS skill_inheritance
-        AFTER INSERT ON player_pets
-        FOR EACH ROW
-        BEGIN
-            UPDATE player_pets
-            SET learned_skills = (
-                SELECT json_group_array(json_object('id', skill_id, 'pp', max_uses))
-                FROM (
-                    SELECT DISTINCT ps.skill_id, s.max_uses, ABS(RANDOM()) % 100 as inherit_chance
-                    FROM pet_skills ps
-                    JOIN skills s ON ps.skill_id = s.id
-                    WHERE ps.pet_base_name = NEW.base_name
-                    AND (
-                        (ps.learn_level <= NEW.level AND ps.learn_affection <= NEW.affection)
-                        OR ABS(RANDOM()) % 100 < 60
-                    )
-                    UNION
-                    SELECT ps2.skill_id, s2.max_uses, 100 as inherit_chance
-                    FROM pet_skills ps2
-                    JOIN skills s2 ON ps2.skill_id = s2.id
-                    WHERE ps2.pet_base_name = NEW.base_name
-                    LIMIT 2
-                )
-            )
-            WHERE id = NEW.id;
-        END;
-        ''')
-        
-        conn.commit()
     
     def _initialize_seed_data(self, cursor):
         skills_data = [

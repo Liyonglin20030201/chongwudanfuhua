@@ -1,7 +1,7 @@
-import time
 import random
 from typing import Optional, Callable
 from dataclasses import dataclass
+from enum import Enum, auto
 
 import pygame
 
@@ -13,6 +13,16 @@ from pet import Pet
 from database import DatabaseManager
 from signals import GameSignals
 
+INCUBATION_TIMER_EVENT = pygame.USEREVENT + 1
+CRACK_ANIMATION_EVENT = pygame.USEREVENT + 2
+
+
+class CrackAnimationState(Enum):
+    IDLE = auto()
+    STARTING = auto()
+    PLAYING = auto()
+    FINISHED = auto()
+
 
 @dataclass
 class EggState:
@@ -21,7 +31,6 @@ class EggState:
     stage_time_remaining: float = STAGE_DURATION
     stage_total_time: float = STAGE_DURATION
     is_incubating: bool = False
-    last_update_time: float = 0
     pet_base_name: str = ''
     pet_nickname: str = ''
     has_been_petted_this_stage: bool = False
@@ -49,11 +58,12 @@ class IncubationScene:
         
         self.animation_frame = 0
         self.animation_timer = 0
-        self.crack_animation_active = False
-        self.crack_stage = 0
-        
         self.particles = []
         self.on_complete_callback: Optional[Callable] = None
+        
+        self.crack_animation_state = CrackAnimationState.IDLE
+        self.crack_animation_frame = 0
+        self.crack_animation_total_frames = 60
         
         self._init_ui_elements()
         
@@ -79,13 +89,6 @@ class IncubationScene:
             30
         )
         
-        self.pet_button_rect = pygame.Rect(
-            self.width // 2 - 200,
-            self.height // 2 - 200,
-            400,
-            60
-        )
-        
         self.start_button_rect = pygame.Rect(
             self.width // 2 - 150,
             self.height // 2 + 210,
@@ -93,7 +96,6 @@ class IncubationScene:
             50
         )
         
-        self.pet_button_visible = True
         self.selected_pet_index = 0
         self.available_pets = self.db.get_all_base_pets()
     
@@ -106,34 +108,79 @@ class IncubationScene:
             pet_nickname=nickname or base_pet_name
         )
         self.egg_state.is_incubating = True
-        self.egg_state.last_update_time = time.time()
         self.egg_state.has_been_petted_this_stage = False
         
+        pygame.time.set_timer(INCUBATION_TIMER_EVENT, 1000)
+        
         self.save_state()
     
-    def update(self, dt: float):
-        if not self.egg_state or not self.egg_state.is_incubating:
+    def stop_timer(self):
+        pygame.time.set_timer(INCUBATION_TIMER_EVENT, 0)
+        pygame.time.set_timer(CRACK_ANIMATION_EVENT, 0)
+    
+    def handle_event(self, event: pygame.event.Event):
+        if event.type == INCUBATION_TIMER_EVENT:
+            if self.egg_state and self.egg_state.is_incubating:
+                if self.crack_animation_state == CrackAnimationState.IDLE:
+                    self.egg_state.stage_time_remaining -= 1
+                    
+                    if self.egg_state.stage_time_remaining <= 0:
+                        self._start_crack_animation()
+                    
+                    self.save_state()
+        
+        elif event.type == CRACK_ANIMATION_EVENT:
+            self._update_crack_animation()
+    
+    def _start_crack_animation(self):
+        self.crack_animation_state = CrackAnimationState.STARTING
+        self.crack_animation_frame = 0
+        
+        pygame.time.set_timer(CRACK_ANIMATION_EVENT, 16)
+    
+    def _update_crack_animation(self):
+        if self.crack_animation_state == CrackAnimationState.IDLE:
             return
         
-        current_time = time.time()
-        elapsed = current_time - self.egg_state.last_update_time
-        self.egg_state.last_update_time = current_time
+        self.crack_animation_frame += 1
         
-        self.egg_state.stage_time_remaining -= elapsed
+        if self.crack_animation_state == CrackAnimationState.STARTING:
+            if self.crack_animation_frame % 10 == 0:
+                self._create_crack_particles()
+            
+            if self.crack_animation_frame >= 30:
+                self.crack_animation_state = CrackAnimationState.PLAYING
+                self._complete_stage_after_animation()
         
-        self.animation_timer += dt
-        if self.animation_timer >= 0.1:
-            self.animation_timer = 0
-            self.animation_frame = (self.animation_frame + 1) % 8
-        
-        self._update_particles(dt)
-        
-        if self.egg_state.stage_time_remaining <= 0:
-            self._complete_stage()
-        
-        self.save_state()
+        elif self.crack_animation_state == CrackAnimationState.PLAYING:
+            if self.crack_animation_frame % 5 == 0:
+                self._create_crack_particles()
+            
+            if self.crack_animation_frame >= self.crack_animation_total_frames:
+                self.crack_animation_state = CrackAnimationState.FINISHED
+                pygame.time.set_timer(CRACK_ANIMATION_EVENT, 0)
+                
+                if self.egg_state and self.egg_state.stage >= self.egg_state.total_stages:
+                    self._complete_incubation()
+                else:
+                    self.crack_animation_state = CrackAnimationState.IDLE
     
-    def _complete_stage(self):
+    def _create_crack_particles(self):
+        for _ in range(8):
+            self.particles.append({
+                'x': self.width // 2 + random.randint(-80, 80),
+                'y': self.height // 2 + random.randint(-100, 100),
+                'vx': random.uniform(-3, 3),
+                'vy': random.uniform(-6, -2),
+                'life': 90,
+                'color': random.choice([ORANGE, YELLOW, PINK, WHITE]),
+                'size': random.randint(4, 10)
+            })
+    
+    def _complete_stage_after_animation(self):
+        if not self.egg_state:
+            return
+        
         self.egg_state.stage += 1
         self.egg_state.has_been_petted_this_stage = False
         
@@ -142,16 +189,19 @@ class IncubationScene:
             self.egg_state.total_stages
         )
         
-        self._play_crack_animation()
-        
         if self.egg_state.stage >= self.egg_state.total_stages:
-            self._complete_incubation()
+            pass
         else:
             self.egg_state.stage_time_remaining = STAGE_DURATION
             self.egg_state.stage_total_time = STAGE_DURATION
+            self.save_state()
     
     def _complete_incubation(self):
+        if not self.egg_state:
+            return
+        
         self.egg_state.is_incubating = False
+        self.stop_timer()
         
         self.hatching_pet = Pet.create_from_base(
             base_name=self.egg_state.pet_base_name,
@@ -162,26 +212,19 @@ class IncubationScene:
         
         self.clear_state()
     
-    def _play_crack_animation(self):
-        self.crack_animation_active = True
-        self.crack_stage = 0
+    def update(self, dt: float):
+        self.animation_timer += dt
+        if self.animation_timer >= 0.1:
+            self.animation_timer = 0
+            self.animation_frame = (self.animation_frame + 1) % 8
         
-        for _ in range(20):
-            self.particles.append({
-                'x': self.width // 2 + random.randint(-80, 80),
-                'y': self.height // 2 + random.randint(-100, 100),
-                'vx': random.uniform(-2, 2),
-                'vy': random.uniform(-5, -1),
-                'life': 60,
-                'color': random.choice([ORANGE, YELLOW, PINK, WHITE]),
-                'size': random.randint(3, 8)
-            })
+        self._update_particles(dt)
     
     def _update_particles(self, dt: float):
         for particle in self.particles[:]:
             particle['x'] += particle['vx']
             particle['y'] += particle['vy']
-            particle['vy'] += 0.1
+            particle['vy'] += 0.15
             particle['life'] -= 1
             
             if particle['life'] <= 0:
@@ -194,21 +237,25 @@ class IncubationScene:
         if self.egg_state.has_been_petted_this_stage:
             return False
         
+        if self.crack_animation_state != CrackAnimationState.IDLE:
+            return False
+        
         reduction = min(PET_INTERACTION, self.egg_state.stage_time_remaining)
         self.egg_state.stage_time_remaining -= reduction
         self.egg_state.has_been_petted_this_stage = True
         
-        for _ in range(10):
+        for _ in range(15):
             self.particles.append({
                 'x': self.width // 2 + random.randint(-60, 60),
                 'y': self.height // 2 + random.randint(-80, 80),
-                'vx': random.uniform(-1, 1),
-                'vy': random.uniform(-3, 0),
-                'life': 40,
+                'vx': random.uniform(-1.5, 1.5),
+                'vy': random.uniform(-4, -1),
+                'life': 50,
                 'color': PINK,
-                'size': random.randint(2, 5)
+                'size': random.randint(3, 6)
             })
         
+        self.save_state()
         return True
     
     def render(self):
@@ -264,8 +311,8 @@ class IncubationScene:
         
         egg_color = ORANGE
         if self.available_pets:
-            pet_type = selected_pet['base_pet_type']
             from config import SKILL_TYPES
+            pet_type = selected_pet['base_pet_type']
             if pet_type in SKILL_TYPES:
                 egg_color = SKILL_TYPES[pet_type][0]
         
@@ -309,6 +356,10 @@ class IncubationScene:
         wobble = 0
         if self.animation_frame % 2 == 0:
             wobble = 2
+        
+        if self.crack_animation_state == CrackAnimationState.PLAYING:
+            shake = random.randint(-5, 5)
+            egg_rect.x += shake
         
         egg_rect.x += wobble
         pygame.draw.ellipse(self.screen, egg_color, egg_rect)
@@ -370,13 +421,15 @@ class IncubationScene:
         )
         self.screen.blit(overall_text, overall_rect)
         
-        if self.egg_state.has_been_petted_this_stage:
-            petted_text = self.font_small.render('已抚摸 (本阶段)', True, PINK)
+        if self.crack_animation_state != CrackAnimationState.IDLE:
+            status_text = self.font_small.render('破壳中...', True, ORANGE)
+        elif self.egg_state.has_been_petted_this_stage:
+            status_text = self.font_small.render('已抚摸 (本阶段)', True, PINK)
         else:
-            petted_text = self.font_small.render('点击蛋进行抚摸 (-2分钟)', True, BLACK)
+            status_text = self.font_small.render('点击蛋进行抚摸 (-2分钟)', True, BLACK)
         
-        petted_rect = petted_text.get_rect(center=(self.width // 2, self.height - 50))
-        self.screen.blit(petted_text, petted_rect)
+        status_rect = status_text.get_rect(center=(self.width // 2, self.height - 50))
+        self.screen.blit(status_text, status_rect)
     
     def _draw_cracks(self, egg_rect):
         crack_color = BLACK
@@ -401,7 +454,7 @@ class IncubationScene:
     
     def _render_particles(self):
         for particle in self.particles:
-            alpha = int(255 * (particle['life'] / 60))
+            alpha = int(255 * max(0, particle['life'] / 90))
             surface = pygame.Surface((particle['size'] * 2, particle['size'] * 2), pygame.SRCALPHA)
             pygame.draw.circle(surface, (*particle['color'], alpha),
                              (particle['size'], particle['size']), particle['size'])
@@ -470,8 +523,10 @@ class IncubationScene:
                 has_been_petted_this_stage=state.get('has_been_petted_this_stage', False)
             )
             if self.egg_state.is_incubating:
-                self.egg_state.last_update_time = time.time()
+                pygame.time.set_timer(INCUBATION_TIMER_EVENT, 1000)
     
     def clear_state(self):
         self.egg_state = None
+        self.crack_animation_state = CrackAnimationState.IDLE
+        self.stop_timer()
         self.db.save_game_state('incubation_egg', {})

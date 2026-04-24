@@ -1,7 +1,8 @@
 import random
-from typing import Optional, List, Dict, Callable
+from typing import Optional, List, Dict, Callable, Deque
 from dataclasses import dataclass, field
 from enum import Enum
+from collections import deque
 
 import pygame
 
@@ -13,6 +14,9 @@ from config import (
 from pet import Pet, LearnedSkill
 from database import DatabaseManager
 from signals import GameSignals
+
+
+BATTLE_LOG_EVENT = pygame.USEREVENT + 10
 
 
 class BattlePhase(Enum):
@@ -78,8 +82,12 @@ class BattleScene:
         self.battle_log: List[BattleLogEntry] = []
         self.log_scroll_offset = 0
         
+        self.log_event_queue: Deque[BattleLogEntry] = deque()
+        
         self.attack_animation = AttackAnimation()
         self.selected_skill_index = 0
+        
+        self._skill_buttons_locked = False
         
         self.on_battle_end: Optional[Callable] = None
         
@@ -118,6 +126,8 @@ class BattleScene:
     
     def start_battle(self, player_pet: Pet, enemy_pet: Pet = None):
         self.phase = BattlePhase.START
+        self._skill_buttons_locked = False
+        self.log_event_queue.clear()
         
         self.player_battle_pet = BattlePet(
             pet=player_pet,
@@ -137,8 +147,8 @@ class BattleScene:
         )
         
         self.battle_log = []
-        self._add_log(f'野生的 {self.enemy_battle_pet.pet.get_display_name()} 出现了！', ORANGE)
-        self._add_log(f'去吧 {self.player_battle_pet.pet.get_display_name()}！', BLUE)
+        self._queue_log(f'野生的 {self.enemy_battle_pet.pet.get_display_name()} 出现了！', ORANGE)
+        self._queue_log(f'去吧 {self.player_battle_pet.pet.get_display_name()}！', BLUE)
         
         self.phase = BattlePhase.PLAYER_TURN
         self.selected_skill_index = 0
@@ -160,13 +170,32 @@ class BattleScene:
         enemy.heal()
         return enemy
     
-    def _add_log(self, text: str, color: tuple = BLACK, is_damage: bool = False, is_effect: bool = False):
+    def _queue_log(self, text: str, color: tuple = BLACK, is_damage: bool = False, is_effect: bool = False):
         entry = BattleLogEntry(text=text, color=color, is_damage=is_damage, is_effect=is_effect)
-        self.battle_log.append(entry)
+        self.log_event_queue.append(entry)
         
-        max_logs = 50
-        if len(self.battle_log) > max_logs:
-            self.battle_log = self.battle_log[-max_logs:]
+        event = pygame.event.Event(BATTLE_LOG_EVENT, {'entry': entry})
+        pygame.event.post(event)
+    
+    def _process_log_event(self, event: pygame.event.Event):
+        if hasattr(event, 'entry'):
+            entry = event.entry
+        else:
+            entry = event.__dict__.get('entry')
+        
+        if entry:
+            self.battle_log.append(entry)
+            
+            max_logs = 50
+            if len(self.battle_log) > max_logs:
+                self.battle_log = self.battle_log[-max_logs:]
+    
+    def handle_event(self, event: pygame.event.Event):
+        if event.type == BATTLE_LOG_EVENT:
+            self._process_log_event(event)
+    
+    def _add_log(self, text: str, color: tuple = BLACK, is_damage: bool = False, is_effect: bool = False):
+        self._queue_log(text, color, is_damage, is_effect)
     
     def update(self, dt: float):
         if self.player_battle_pet and self.enemy_battle_pet:
@@ -180,6 +209,8 @@ class BattleScene:
                 self.attack_animation.active = False
                 self.attack_animation.particles = []
                 
+                self._unlock_skill_buttons()
+                
                 if self.phase == BattlePhase.ANIMATION:
                     self._next_phase_after_attack()
         
@@ -187,6 +218,12 @@ class BattleScene:
             pass
         elif self.phase == BattlePhase.ENEMY_TURN:
             self._execute_enemy_turn()
+    
+    def _lock_skill_buttons(self):
+        self._skill_buttons_locked = True
+    
+    def _unlock_skill_buttons(self):
+        self._skill_buttons_locked = False
     
     def _execute_enemy_turn(self):
         if not self.enemy_battle_pet or not self.player_battle_pet:
@@ -202,7 +239,7 @@ class BattleScene:
                     available_skills.append((ls, skill))
         
         if not available_skills:
-            self._add_log(f'{self.enemy_battle_pet.pet.get_display_name()} 无法使用技能！', GRAY)
+            self._queue_log(f'{self.enemy_battle_pet.pet.get_display_name()} 无法使用技能！', GRAY)
             self.phase = BattlePhase.PLAYER_TURN
             return
         
@@ -237,6 +274,9 @@ class BattleScene:
         if self.phase != BattlePhase.PLAYER_TURN:
             return False
         
+        if self._skill_buttons_locked:
+            return False
+        
         if not self.player_battle_pet or not self.enemy_battle_pet:
             return False
         
@@ -252,12 +292,14 @@ class BattleScene:
             return False
         
         if learned_skill.current_pp <= 0:
-            self._add_log(f'{skill["name"]} 的PP已用完！', RED)
+            self._queue_log(f'{skill["name"]} 的PP已用完！', RED)
             return False
         
         if self.player_battle_pet.current_energy < skill['energy_cost']:
-            self._add_log(f'能量不足！需要 {skill["energy_cost"]} 点能量', RED)
+            self._queue_log(f'能量不足！需要 {skill["energy_cost"]} 点能量', RED)
             return False
+        
+        self._lock_skill_buttons()
         
         self._execute_attack(self.player_battle_pet, self.enemy_battle_pet, learned_skill, skill)
         return True
@@ -270,12 +312,12 @@ class BattleScene:
         attacker.is_attacking = True
         attacker.animation_offset = 20
         
-        self._add_log(f'{attacker.pet.get_display_name()} 使用了 {skill["name"]}！',
+        self._queue_log(f'{attacker.pet.get_display_name()} 使用了 {skill["name"]}！',
                      SKILL_TYPES.get(skill['type'], (BLACK, ''))[0])
         
         hit_roll = random.randint(1, 100)
         if hit_roll > skill['accuracy']:
-            self._add_log('但没有命中...', GRAY)
+            self._queue_log('但没有命中...', GRAY)
             self._finish_attack(attacker, target)
             return
         
@@ -284,12 +326,12 @@ class BattleScene:
         is_crit = random.random() < attacker.pet.get_crit_chance()
         if is_crit:
             damage = int(damage * 1.5)
-            self._add_log('击中了要害！', ORANGE)
+            self._queue_log('击中了要害！', ORANGE)
         
         target.current_hp = max(0, target.current_hp - damage)
         target.animation_offset = -15
         
-        self._add_log(f'造成了 {damage} 点伤害！', RED, is_damage=True)
+        self._queue_log(f'造成了 {damage} 点伤害！', RED, is_damage=True)
         
         if skill['effect'] and random.randint(1, 100) <= skill['effect_chance']:
             self._apply_status_effect(target, skill['effect'])
@@ -322,10 +364,10 @@ class BattleScene:
         target_type = target.pet.pet_type
         if target_type in TYPE_ADVANTAGE.get(skill_type, []):
             base_damage *= 2.0
-            self._add_log('效果拔群！', GREEN)
+            self._queue_log('效果拔群！', GREEN)
         elif skill_type in TYPE_ADVANTAGE.get(target_type, []):
             base_damage *= 0.5
-            self._add_log('效果不佳...', GRAY)
+            self._queue_log('效果不佳...', GRAY)
         
         base_damage *= random.uniform(0.85, 1.0)
         
@@ -342,9 +384,9 @@ class BattleScene:
             'sleep': '睡眠',
             'poison': '中毒'
         }
-        self._add_log(
+        self._queue_log(
             f'{target.pet.get_display_name()} 陷入了 {effect_names.get(effect, effect)} 状态！',
-            PURPLE if 'PURPLE' in dir() else (128, 0, 128),
+            PURPLE,
             is_effect=True
         )
     
@@ -391,6 +433,7 @@ class BattleScene:
     
     def _finish_attack(self, attacker: BattlePet, target: BattlePet):
         attacker.is_attacking = False
+        self._unlock_skill_buttons()
         
         if target.current_hp <= 0:
             self._end_battle(victory=attacker.is_player)
@@ -401,6 +444,7 @@ class BattleScene:
     
     def _end_battle(self, victory: bool):
         self.phase = BattlePhase.END
+        self._unlock_skill_buttons()
         
         if not self.player_battle_pet:
             return
@@ -409,19 +453,19 @@ class BattleScene:
             exp_gain = random.randint(30, 60) * self.enemy_battle_pet.pet.level // 10
             affection_gain = random.randint(5, 15)
             
-            self._add_log(f'{self.player_battle_pet.pet.get_display_name()} 获胜了！', GREEN)
-            self._add_log(f'获得 {exp_gain} 经验值！', YELLOW)
-            self._add_log(f'亲密度 +{affection_gain}！', PINK if 'PINK' in dir() else (255, 192, 203))
+            self._queue_log(f'{self.player_battle_pet.pet.get_display_name()} 获胜了！', GREEN)
+            self._queue_log(f'获得 {exp_gain} 经验值！', YELLOW)
+            self._queue_log(f'亲密度 +{affection_gain}！', PINK)
             
             leveled_up = self.player_battle_pet.pet.add_exp(exp_gain)
             self.player_battle_pet.pet.add_affection(affection_gain)
             
             if leveled_up:
-                self._add_log(f'{self.player_battle_pet.pet.get_display_name()} 升级了！', ORANGE)
+                self._queue_log(f'{self.player_battle_pet.pet.get_display_name()} 升级了！', ORANGE)
         else:
             affection_loss = random.randint(3, 8)
-            self._add_log(f'{self.player_battle_pet.pet.get_display_name()} 倒下了...', RED)
-            self._add_log(f'亲密度 -{affection_loss}', GRAY)
+            self._queue_log(f'{self.player_battle_pet.pet.get_display_name()} 倒下了...', RED)
+            self._queue_log(f'亲密度 -{affection_loss}', GRAY)
             self.player_battle_pet.pet.add_affection(-affection_loss)
         
         self.player_battle_pet.pet.stats.hp = self.player_battle_pet.current_hp
@@ -449,6 +493,9 @@ class BattleScene:
             BattlePhase.ANIMATION: '攻击中...',
             BattlePhase.END: '战斗结束'
         }.get(self.phase, '')
+        
+        if self._skill_buttons_locked:
+            phase_text = '动画播放中...'
         
         text = self.font_medium.render(phase_text, True, BLACK)
         text_rect = text.get_rect(center=(self.width // 2, 50))
@@ -594,7 +641,9 @@ class BattleScene:
             can_use = (skills[i].current_pp > 0 and 
                       self.player_battle_pet.current_energy >= skill['energy_cost'])
             
-            if is_selected and self.phase == BattlePhase.PLAYER_TURN:
+            if self._skill_buttons_locked:
+                color = DARK_GRAY
+            elif is_selected and self.phase == BattlePhase.PLAYER_TURN:
                 color = ORANGE
             elif can_use:
                 color = LIGHT_GRAY
@@ -615,6 +664,16 @@ class BattleScene:
             )
             info_rect = info.get_rect(midbottom=(btn_rect.centerx, btn_rect.bottom - 5))
             self.screen.blit(info, info_rect)
+            
+            if self._skill_buttons_locked:
+                overlay = btn_rect.copy()
+                overlay_surface = pygame.Surface((overlay.width, overlay.height), pygame.SRCALPHA)
+                overlay_surface.fill((0, 0, 0, 100))
+                self.screen.blit(overlay_surface, (overlay.x, overlay.y))
+                
+                lock_text = self.font_small.render('动画中', True, WHITE)
+                lock_rect = lock_text.get_rect(center=btn_rect.center)
+                self.screen.blit(lock_text, lock_rect)
     
     def _render_animation(self):
         if not self.attack_animation.active:
@@ -646,6 +705,9 @@ class BattleScene:
         if self.phase != BattlePhase.PLAYER_TURN:
             return False
         
+        if self._skill_buttons_locked:
+            return False
+        
         for i, btn_rect in enumerate(self.skill_buttons):
             if btn_rect.collidepoint(pos):
                 self.selected_skill_index = i
@@ -655,6 +717,9 @@ class BattleScene:
     
     def handle_key(self, key):
         if self.phase != BattlePhase.PLAYER_TURN:
+            return False
+        
+        if self._skill_buttons_locked:
             return False
         
         if key == pygame.K_UP:

@@ -100,15 +100,7 @@ class Pet:
         pet.gene_sequence = gene_data
         pet.parent_genes = {}
         
-        available_skills = db.get_pet_skills(base_name)
-        initial_skills = []
-        for skill in available_skills[:4]:
-            initial_skills.append(LearnedSkill(
-                skill_id=skill['id'],
-                current_pp=skill['max_uses'],
-                max_pp=skill['max_uses']
-            ))
-        pet.learned_skills = initial_skills
+        pet.learned_skills = cls._generate_initial_skills(db, base_name, 1, 50)
         
         pet_data = {
             'nickname': pet.nickname,
@@ -133,6 +125,44 @@ class Pet:
         pet.unique_id = db.create_player_pet(pet_data)
         
         return pet
+    
+    @staticmethod
+    def _generate_initial_skills(db: DatabaseManager, base_name: str, 
+                                  level: int, affection: int) -> List['LearnedSkill']:
+        all_available_skills = db.get_pet_skills(base_name)
+        
+        inherited_skill_ids = set()
+        
+        for skill in all_available_skills:
+            can_learn = (skill['learn_level'] <= level and skill['learn_affection'] <= affection)
+            
+            if can_learn or random.random() < 0.6:
+                inherited_skill_ids.add(skill['id'])
+        
+        extra_skills = [s for s in all_available_skills if s['id'] not in inherited_skill_ids]
+        random.shuffle(extra_skills)
+        for skill in extra_skills[:2]:
+            inherited_skill_ids.add(skill['id'])
+        
+        result_skills = []
+        for skill_id in list(inherited_skill_ids)[:4]:
+            skill = db.get_skill(skill_id)
+            if skill:
+                result_skills.append(LearnedSkill(
+                    skill_id=skill_id,
+                    current_pp=skill['max_uses'],
+                    max_pp=skill['max_uses']
+                ))
+        
+        if not result_skills:
+            for skill in all_available_skills[:4]:
+                result_skills.append(LearnedSkill(
+                    skill_id=skill['id'],
+                    current_pp=skill['max_uses'],
+                    max_pp=skill['max_uses']
+                ))
+        
+        return result_skills
     
     @classmethod
     def load_from_db(cls, unique_id: str) -> Optional['Pet']:

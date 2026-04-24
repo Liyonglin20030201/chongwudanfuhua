@@ -441,6 +441,16 @@ class Game:
             if event.type == pygame.QUIT:
                 self.running = False
             
+            elif self.current_scene == GameScene.INCUBATION:
+                from incubation import INCUBATION_TIMER_EVENT, CRACK_ANIMATION_EVENT
+                if event.type == INCUBATION_TIMER_EVENT or event.type == CRACK_ANIMATION_EVENT:
+                    self.incubation_scene.handle_event(event)
+            
+            elif self.current_scene == GameScene.BATTLE:
+                from battle import BATTLE_LOG_EVENT
+                if event.type == BATTLE_LOG_EVENT:
+                    self.battle_scene.handle_event(event)
+            
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 pos = pygame.mouse.get_pos()
                 self._handle_click(pos)
