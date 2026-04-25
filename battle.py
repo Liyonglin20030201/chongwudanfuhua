@@ -37,6 +37,20 @@ class BattlePet:
     animation_offset: int = 0
     is_attacking: bool = False
     
+    held_item_data: Optional[Dict] = field(default=None)
+    
+    def __post_init__(self):
+        if self.held_item_data is None:
+            from items import InventoryManager
+            inv = InventoryManager()
+            held_item = inv.get_held_item(self.pet.unique_id)
+            if held_item:
+                self.held_item_data = {
+                    'item_id': held_item.item_id,
+                    'name': held_item.name,
+                    'effect': held_item.effect
+                }
+    
     @property
     def hp_percent(self) -> float:
         return self.current_hp / self.pet.stats.max_hp
@@ -44,6 +58,55 @@ class BattlePet:
     @property
     def energy_percent(self) -> float:
         return self.current_energy / MAX_ENERGY
+    
+    @property
+    def speed(self) -> int:
+        base_speed = self.pet.stats.speed
+        if self.held_item_data:
+            effect = self.held_item_data.get('effect')
+            if effect and hasattr(effect, 'speed_boost'):
+                base_speed += effect.speed_boost
+        return base_speed
+    
+    def has_priority_item(self) -> bool:
+        if not self.held_item_data:
+            return False
+        effect = self.held_item_data.get('effect')
+        if effect and hasattr(effect, 'priority_chance'):
+            return effect.priority_chance > 0
+        return False
+    
+    def get_priority_chance(self) -> float:
+        if not self.held_item_data:
+            return 0.0
+        effect = self.held_item_data.get('effect')
+        if effect and hasattr(effect, 'priority_chance'):
+            return effect.priority_chance
+        return 0.0
+    
+    def has_survive_kill(self) -> bool:
+        if not self.held_item_data:
+            return False
+        effect = self.held_item_data.get('effect')
+        if effect and hasattr(effect, 'survive_kill'):
+            return effect.survive_kill
+        return False
+    
+    def get_power_boost(self) -> float:
+        if not self.held_item_data:
+            return 0.0
+        effect = self.held_item_data.get('effect')
+        if effect and hasattr(effect, 'power_boost'):
+            return effect.power_boost
+        return 0.0
+    
+    def get_hp_cost_per_attack(self) -> float:
+        if not self.held_item_data:
+            return 0.0
+        effect = self.held_item_data.get('effect')
+        if effect and hasattr(effect, 'hp_cost_per_attack'):
+            return effect.hp_cost_per_attack
+        return 0.0
 
 
 @dataclass
@@ -90,6 +153,10 @@ class BattleScene:
         self._skill_buttons_locked = False
         
         self.on_battle_end: Optional[Callable] = None
+        
+        self._player_goes_first = True
+        self._quick_claw_triggered = False
+        self._enemy_quick_claw_triggered = False
         
         self._init_ui()
     
@@ -150,8 +217,49 @@ class BattleScene:
         self._queue_log(f'野生的 {self.enemy_battle_pet.pet.get_display_name()} 出现了！', ORANGE)
         self._queue_log(f'去吧 {self.player_battle_pet.pet.get_display_name()}！', BLUE)
         
-        self.phase = BattlePhase.PLAYER_TURN
+        self._player_goes_first = self._calculate_turn_order()
+        
+        if self._player_goes_first:
+            self.phase = BattlePhase.PLAYER_TURN
+        else:
+            self.phase = BattlePhase.ENEMY_TURN
+        
         self.selected_skill_index = 0
+    
+    def _calculate_turn_order(self) -> bool:
+        if not self.player_battle_pet or not self.enemy_battle_pet:
+            return True
+        
+        player_speed = self.player_battle_pet.speed
+        enemy_speed = self.enemy_battle_pet.speed
+        
+        self._quick_claw_triggered = False
+        self._enemy_quick_claw_triggered = False
+        
+        player_priority_chance = self.player_battle_pet.get_priority_chance()
+        if player_priority_chance > 0 and random.random() < player_priority_chance:
+            self._quick_claw_triggered = True
+            self._queue_log(
+                f'{self.player_battle_pet.pet.get_display_name()} 的先制之爪发动了！',
+                YELLOW
+            )
+            return True
+        
+        enemy_priority_chance = self.enemy_battle_pet.get_priority_chance()
+        if enemy_priority_chance > 0 and random.random() < enemy_priority_chance:
+            self._enemy_quick_claw_triggered = True
+            self._queue_log(
+                f'{self.enemy_battle_pet.pet.get_display_name()} 的先制之爪发动了！',
+                YELLOW
+            )
+            return False
+        
+        if player_speed > enemy_speed:
+            return True
+        elif enemy_speed > player_speed:
+            return False
+        else:
+            return random.random() < 0.5
     
     def _generate_enemy(self, player_level: int) -> Pet:
         base_pets = self.db.get_all_base_pets()
@@ -328,13 +436,27 @@ class BattleScene:
             damage = int(damage * 1.5)
             self._queue_log('击中了要害！', ORANGE)
         
+        target_max_hp = target.pet.stats.max_hp
+        target_current_hp_before = target.current_hp
+        
         target.current_hp = max(0, target.current_hp - damage)
+        
+        if target.has_survive_kill() and target_current_hp_before == target_max_hp and target.current_hp <= 0:
+            target.current_hp = 1
+            self._queue_log(f'{target.pet.get_display_name()} 气势披带发动，保住了性命！', YELLOW)
+        
         target.animation_offset = -15
         
         self._queue_log(f'造成了 {damage} 点伤害！', RED, is_damage=True)
         
         if skill['effect'] and random.randint(1, 100) <= skill['effect_chance']:
             self._apply_status_effect(target, skill['effect'])
+        
+        hp_cost_percent = attacker.get_hp_cost_per_attack()
+        if hp_cost_percent > 0 and damage > 0:
+            hp_cost = int(attacker.pet.stats.max_hp * hp_cost_percent)
+            attacker.current_hp = max(1, attacker.current_hp - hp_cost)
+            self._queue_log(f'{attacker.pet.get_display_name()} 因生命宝珠损失了 {hp_cost} 点HP！', RED)
         
         self._start_attack_animation(attacker, target, skill)
         
@@ -370,6 +492,10 @@ class BattleScene:
             self._queue_log('效果不佳...', GRAY)
         
         base_damage *= random.uniform(0.85, 1.0)
+        
+        power_boost = attacker.get_power_boost()
+        if power_boost > 0:
+            base_damage *= (1.0 + power_boost)
         
         return max(1, int(base_damage))
     

@@ -546,3 +546,220 @@ class Pet:
         self._signals.held_item_changed.emit(self.unique_id, None)
         self.save()
         return True
+
+
+import pygame
+from config import WHITE, BLACK, GRAY, LIGHT_GRAY, DARK_GRAY, ORANGE, RED, GREEN
+
+
+class SkillSelectionModal:
+    def __init__(self, screen: pygame.Surface, pet: 'Pet', new_skill_id: int):
+        self.screen = screen
+        self.pet = pet
+        self.new_skill_id = new_skill_id
+        
+        self.db = DatabaseManager()
+        
+        new_skill_data = self.db.get_skill(new_skill_id)
+        self.new_skill_name = new_skill_data.get('name', '未知') if new_skill_data else '未知'
+        
+        self.width = 500
+        self.height = 450
+        self.x = (screen.get_width() - self.width) // 2
+        self.y = (screen.get_height() - self.height) // 2
+        
+        self.rect = pygame.Rect(self.x, self.y, self.width, self.height)
+        
+        self.font_large = pygame.font.Font(None, 36)
+        self.font_medium = pygame.font.Font(None, 28)
+        self.font_small = pygame.font.Font(None, 22)
+        
+        self.selected_index: Optional[int] = None
+        self.result: Optional[int] = None
+        self.cancelled = False
+        
+        self._init_buttons()
+    
+    def _init_buttons(self):
+        self.skill_buttons = []
+        button_width = 460
+        button_height = 60
+        
+        for i in range(4):
+            if i < len(self.pet.learned_skills):
+                skill = self.pet.learned_skills[i]
+                skill_data = self.db.get_skill(skill.skill_id)
+                skill_name = skill_data.get('name', '未知') if skill_data else '未知'
+                skill_pp = f"PP: {skill.current_pp}/{skill.max_pp}"
+            else:
+                skill_name = "无"
+                skill_pp = ""
+            
+            button_rect = pygame.Rect(
+                self.x + 20,
+                self.y + 130 + i * (button_height + 10),
+                button_width,
+                button_height
+            )
+            
+            self.skill_buttons.append((button_rect, skill_name, skill_pp, i))
+        
+        self.cancel_button = pygame.Rect(
+            self.x + 20,
+            self.y + self.height - 60,
+            100,
+            40
+        )
+    
+    def render(self):
+        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 180))
+        self.screen.blit(overlay, (0, 0))
+        
+        pygame.draw.rect(self.screen, WHITE, self.rect, border_radius=15)
+        pygame.draw.rect(self.screen, ORANGE, self.rect, 4, border_radius=15)
+        
+        title = self.font_large.render('学习新技能', True, ORANGE)
+        title_rect = title.get_rect(midtop=(self.x + self.width // 2, self.y + 15))
+        self.screen.blit(title, title_rect)
+        
+        new_skill_text = self.font_medium.render(
+            f'要学习的技能: {self.new_skill_name}', 
+            True, GREEN
+        )
+        new_skill_rect = new_skill_text.get_rect(
+            midtop=(self.x + self.width // 2, title_rect.bottom + 15)
+        )
+        self.screen.blit(new_skill_text, new_skill_rect)
+        
+        hint_text = self.font_small.render(
+            '技能已达4个上限！请选择要遗忘的技能：', 
+            True, RED
+        )
+        hint_rect = hint_text.get_rect(
+            midtop=(self.x + self.width // 2, new_skill_rect.bottom + 10)
+        )
+        self.screen.blit(hint_text, hint_rect)
+        
+        for button_rect, skill_name, skill_pp, index in self.skill_buttons:
+            if index >= len(self.pet.learned_skills):
+                pygame.draw.rect(self.screen, LIGHT_GRAY, button_rect, border_radius=8)
+                pygame.draw.rect(self.screen, GRAY, button_rect, 2, border_radius=8)
+                text = self.font_medium.render('无', True, GRAY)
+                text_rect = text.get_rect(center=button_rect.center)
+                self.screen.blit(text, text_rect)
+                continue
+            
+            if index == self.selected_index:
+                pygame.draw.rect(self.screen, ORANGE, button_rect, border_radius=8)
+                pygame.draw.rect(self.screen, RED, button_rect, 3, border_radius=8)
+                text_color = WHITE
+            else:
+                pygame.draw.rect(self.screen, LIGHT_GRAY, button_rect, border_radius=8)
+                pygame.draw.rect(self.screen, DARK_GRAY, button_rect, 2, border_radius=8)
+                text_color = BLACK
+            
+            name_text = self.font_medium.render(skill_name, True, text_color)
+            name_rect = name_text.get_rect(midleft=(button_rect.x + 15, button_rect.centery - 8))
+            self.screen.blit(name_text, name_rect)
+            
+            pp_text = self.font_small.render(skill_pp, True, text_color)
+            pp_rect = pp_text.get_rect(midleft=(button_rect.x + 15, button_rect.centery + 12))
+            self.screen.blit(pp_text, pp_rect)
+            
+            forget_text = self.font_small.render('点击遗忘', True, RED if index != self.selected_index else GRAY)
+            forget_rect = forget_text.get_rect(midright=(button_rect.right - 15, button_rect.centery))
+            self.screen.blit(forget_text, forget_rect)
+        
+        pygame.draw.rect(self.screen, GRAY, self.cancel_button, border_radius=8)
+        pygame.draw.rect(self.screen, DARK_GRAY, self.cancel_button, 2, border_radius=8)
+        cancel_text = self.font_medium.render('取消', True, WHITE)
+        cancel_rect = cancel_text.get_rect(center=self.cancel_button.center)
+        self.screen.blit(cancel_text, cancel_rect)
+    
+    def handle_click(self, pos: tuple) -> Optional[str]:
+        if self.cancel_button.collidepoint(pos):
+            self.cancelled = True
+            return 'cancel'
+        
+        for button_rect, skill_name, skill_pp, index in self.skill_buttons:
+            if index >= len(self.pet.learned_skills):
+                continue
+            
+            if button_rect.collidepoint(pos):
+                self.selected_index = index
+                return None
+        
+        if self.selected_index is not None:
+            confirm_rect = pygame.Rect(
+                self.x + self.width - 120,
+                self.y + self.height - 60,
+                100,
+                40
+            )
+            if confirm_rect.collidepoint(pos):
+                self.result = self.selected_index
+                return 'confirm'
+        
+        return None
+    
+    def update(self):
+        pass
+    
+    def get_result(self) -> Tuple[Optional[int], bool]:
+        return self.result, self.cancelled
+
+
+def show_skill_selection_modal(
+    screen: pygame.Surface, 
+    pet: 'Pet', 
+    new_skill_id: int,
+    clock: pygame.time.Clock,
+    fps: int = 60
+) -> Tuple[Optional[int], bool]:
+    modal = SkillSelectionModal(screen, pet, new_skill_id)
+    
+    while True:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None, True
+            
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                pos = pygame.mouse.get_pos()
+                result = modal.handle_click(pos)
+                
+                if result == 'cancel':
+                    return None, True
+                elif result == 'confirm':
+                    return modal.get_result()
+                
+                if modal.selected_index is not None:
+                    confirm_rect = pygame.Rect(
+                        modal.x + modal.width - 120,
+                        modal.y + modal.height - 60,
+                        100,
+                        40
+                    )
+                    pygame.draw.rect(screen, GREEN, confirm_rect, border_radius=8)
+                    pygame.draw.rect(screen, DARK_GRAY, confirm_rect, 2, border_radius=8)
+                    confirm_text = modal.font_medium.render('确认', True, WHITE)
+                    confirm_rect_text = confirm_text.get_rect(center=confirm_rect.center)
+                    screen.blit(confirm_text, confirm_rect_text)
+        
+        modal.render()
+        
+        if modal.selected_index is not None:
+            confirm_rect = pygame.Rect(
+                modal.x + modal.width - 120,
+                modal.y + modal.height - 60,
+                100,
+                40
+            )
+            pygame.draw.rect(screen, GREEN, confirm_rect, border_radius=8)
+            pygame.draw.rect(screen, DARK_GRAY, confirm_rect, 2, border_radius=8)
+            confirm_text = modal.font_medium.render('确认', True, WHITE)
+            confirm_rect_text = confirm_text.get_rect(center=confirm_rect.center)
+            screen.blit(confirm_text, confirm_rect_text)
+        
+        pygame.display.flip()
+        clock.tick(fps)
