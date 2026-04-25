@@ -33,5 +33,21 @@ class GameSignals:
         self.pet_evolved = Signal()
         self.skill_learned = Signal()
         self.pet_caught = Signal()
-    def pet_added(self):
-        pass
+        self.pet_added = Signal()
+        
+        self.breeding_started = Signal()
+        self.breeding_complete = Signal()
+        self.offspring_born = Signal()
+        
+        self.item_used = Signal()
+        self.item_added = Signal()
+        self.item_removed = Signal()
+        self.held_item_changed = Signal()
+        
+        self.skill_forgotten = Signal()
+        self.skill_relearned = Signal()
+        self.skill_replaced = Signal()
+        
+        self.bgm_changed = Signal()
+        self.volume_changed = Signal()
+        self.sfx_played = Signal()

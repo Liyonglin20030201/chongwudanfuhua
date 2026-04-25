@@ -126,6 +126,88 @@ class DatabaseManager:
         )
         ''')
         
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            item_type TEXT NOT NULL,
+            description TEXT,
+            value INTEGER DEFAULT 0,
+            effect_data TEXT DEFAULT '{}',
+            icon_path TEXT
+        )
+        ''')
+        
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS player_inventory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id TEXT NOT NULL,
+            quantity INTEGER DEFAULT 1,
+            FOREIGN KEY (item_id) REFERENCES items(item_id),
+            UNIQUE(item_id)
+        )
+        ''')
+        
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS breeding_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            offspring_unique_id TEXT NOT NULL,
+            father_unique_id TEXT NOT NULL,
+            mother_unique_id TEXT NOT NULL,
+            breeding_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (offspring_unique_id) REFERENCES player_pets(unique_id),
+            FOREIGN KEY (father_unique_id) REFERENCES player_pets(unique_id),
+            FOREIGN KEY (mother_unique_id) REFERENCES player_pets(unique_id)
+        )
+        ''')
+        
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS pet_held_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pet_unique_id TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            FOREIGN KEY (pet_unique_id) REFERENCES player_pets(unique_id),
+            FOREIGN KEY (item_id) REFERENCES items(item_id),
+            UNIQUE(pet_unique_id)
+        )
+        ''')
+        
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS forgotten_skills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pet_unique_id TEXT NOT NULL,
+            skill_id INTEGER NOT NULL,
+            forgotten_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (pet_unique_id) REFERENCES player_pets(unique_id),
+            FOREIGN KEY (skill_id) REFERENCES skills(id),
+            UNIQUE(pet_unique_id, skill_id)
+        )
+        ''')
+        
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS player_settings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            setting_key TEXT NOT NULL UNIQUE,
+            setting_value TEXT
+        )
+        ''')
+        
+        try:
+            cursor.execute('ALTER TABLE player_pets ADD COLUMN gender TEXT DEFAULT NULL')
+        except sqlite3.OperationalError:
+            pass
+        
+        try:
+            cursor.execute('ALTER TABLE player_pets ADD COLUMN held_item TEXT DEFAULT NULL')
+        except sqlite3.OperationalError:
+            pass
+        
+        try:
+            cursor.execute('ALTER TABLE player_pets ADD COLUMN forgotten_skills_list TEXT DEFAULT "[]"')
+        except sqlite3.OperationalError:
+            pass
+        
         self._initialize_seed_data(cursor)
         
         conn.commit()
@@ -258,6 +340,48 @@ class DatabaseManager:
         INSERT OR IGNORE INTO wild_factor_pool (factor_name, hp_mod, attack_mod, defense_mod, sp_attack_mod, sp_defense_mod, speed_mod)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         ''', wild_factors)
+        
+        items_data = [
+            ('thunder_stone', '雷霆石', 'evolution', '让特定电属性宠物进化的神奇石头', 5000, '{"evolve_pets": ["皮卡丘"], "new_form": "雷丘"}', None),
+            ('fire_stone', '火焰石', 'evolution', '让特定火属性宠物进化的神奇石头', 5000, '{"evolve_pets": [], "new_form": ""}', None),
+            ('water_stone', '水之石', 'evolution', '让特定水属性宠物进化的神奇石头', 5000, '{"evolve_pets": [], "new_form": ""}', None),
+            ('leaf_stone', '叶之石', 'evolution', '让特定草属性宠物进化的神奇石头', 5000, '{"evolve_pets": [], "new_form": ""}', None),
+            
+            ('potion', '药水', 'battle', '恢复50点HP', 300, '{"heal_amount": 50, "heal_type": "hp"}', None),
+            ('super_potion', '高级药水', 'battle', '恢复100点HP', 700, '{"heal_amount": 100, "heal_type": "hp"}', None),
+            ('hyper_potion', '超级药水', 'battle', '恢复200点HP', 1500, '{"heal_amount": 200, "heal_type": "hp"}', None),
+            ('max_potion', '全满药水', 'battle', '完全恢复HP', 2500, '{"heal_amount": 9999, "heal_type": "hp_full"}', None),
+            
+            ('pp_restore', 'PP恢复剂', 'battle', '恢复一个技能的10点PP', 500, '{"pp_restore": 10, "single_skill": true}', None),
+            ('pp_max', 'PP全满', 'battle', '完全恢复所有技能的PP', 2000, '{"pp_restore": 99, "single_skill": false}', None),
+            
+            ('revive', '复活药', 'battle', '复活并恢复一半HP', 2000, '{"revive": true, "hp_percent": 0.5}', None),
+            ('max_revive', '全复活药', 'battle', '复活并完全恢复HP', 4000, '{"revive": true, "hp_percent": 1.0}', None),
+            
+            ('quick_claw', '先制之爪', 'held', '有20%概率先手攻击', 8000, '{"effect": "priority_chance", "chance": 0.2}', None),
+            ('focus_band', '气势披带', 'held', '满HP时被一击必杀会剩余1HP', 8000, '{"effect": "survive_kill"}', None),
+            ('life_orb', '生命宝珠', 'held', '攻击技能威力提升30%，但每次攻击损失10%HP', 10000, '{"effect": "power_boost_hp_cost", "boost": 0.3, "cost": 0.1}', None),
+            
+            ('berry_love', '爱心果', 'food', '喂食后增加10点亲密度', 200, '{"affection_gain": 10}', None),
+            ('berry_honey', '甜蜜果', 'food', '喂食后增加20点亲密度', 500, '{"affection_gain": 20}', None),
+            ('berry_rare', '稀有果', 'food', '喂食后增加50点亲密度', 1500, '{"affection_gain": 50}', None),
+        ]
+        
+        cursor.executemany('''
+        INSERT OR IGNORE INTO items (item_id, name, item_type, description, value, effect_data, icon_path)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', items_data)
+        
+        starter_inventory = [
+            ('potion', 5),
+            ('pp_restore', 3),
+            ('berry_love', 10),
+        ]
+        
+        for item_id, quantity in starter_inventory:
+            cursor.execute('''
+            INSERT OR IGNORE INTO player_inventory (item_id, quantity) VALUES (?, ?)
+            ''', (item_id, quantity))
     
     def get_all_base_pets(self) -> List[Dict]:
         conn = self._get_connection()
@@ -436,3 +560,196 @@ class DatabaseManager:
                 'speed': row['speed_mod']
             }
         return {'hp': 0, 'attack': 0, 'defense': 0, 'sp_attack': 0, 'sp_defense': 0, 'speed': 0}
+    
+    def get_item(self, item_id: str) -> Optional[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM items WHERE item_id = ?', (item_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            item = dict(row)
+            item['effect_data'] = json.loads(item.get('effect_data', '{}'))
+            return item
+        return None
+    
+    def get_all_items(self) -> List[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT * FROM items')
+        rows = cursor.fetchall()
+        conn.close()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item['effect_data'] = json.loads(item.get('effect_data', '{}'))
+            items.append(item)
+        return items
+    
+    def get_inventory(self) -> List[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT i.*, inv.quantity
+            FROM player_inventory inv
+            JOIN items i ON inv.item_id = i.item_id
+            ORDER BY i.item_type, i.name
+        ''')
+        rows = cursor.fetchall()
+        conn.close()
+        inventory = []
+        for row in rows:
+            item = dict(row)
+            item['effect_data'] = json.loads(item.get('effect_data', '{}'))
+            inventory.append(item)
+        return inventory
+    
+    def get_item_quantity(self, item_id: str) -> int:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT quantity FROM player_inventory WHERE item_id = ?', (item_id,))
+        row = cursor.fetchone()
+        conn.close()
+        return row['quantity'] if row else 0
+    
+    def add_item_to_inventory(self, item_id: str, quantity: int = 1) -> bool:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT id FROM items WHERE item_id = ?', (item_id,))
+        if not cursor.fetchone():
+            conn.close()
+            return False
+        cursor.execute('''
+            INSERT INTO player_inventory (item_id, quantity) VALUES (?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET quantity = quantity + ?
+        ''', (item_id, quantity, quantity))
+        conn.commit()
+        conn.close()
+        return True
+    
+    def remove_item_from_inventory(self, item_id: str, quantity: int = 1) -> bool:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT quantity FROM player_inventory WHERE item_id = ?', (item_id,))
+        row = cursor.fetchone()
+        if not row or row['quantity'] < quantity:
+            conn.close()
+            return False
+        new_quantity = row['quantity'] - quantity
+        if new_quantity <= 0:
+            cursor.execute('DELETE FROM player_inventory WHERE item_id = ?', (item_id,))
+        else:
+            cursor.execute('UPDATE player_inventory SET quantity = ? WHERE item_id = ?', (new_quantity, item_id))
+        conn.commit()
+        conn.close()
+        return True
+    
+    def record_breeding(self, offspring_id: str, father_id: str, mother_id: str):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO breeding_history (offspring_unique_id, father_unique_id, mother_unique_id)
+            VALUES (?, ?, ?)
+        ''', (offspring_id, father_id, mother_id))
+        conn.commit()
+        conn.close()
+    
+    def get_breeding_history(self, pet_unique_id: str) -> List[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT * FROM breeding_history
+            WHERE father_unique_id = ? OR mother_unique_id = ? OR offspring_unique_id = ?
+            ORDER BY breeding_time DESC
+        ''', (pet_unique_id, pet_unique_id, pet_unique_id))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def get_pet_held_item(self, pet_unique_id: str) -> Optional[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT i.* FROM pet_held_items hi
+            JOIN items i ON hi.item_id = i.item_id
+            WHERE hi.pet_unique_id = ?
+        ''', (pet_unique_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            item = dict(row)
+            item['effect_data'] = json.loads(item.get('effect_data', '{}'))
+            return item
+        return None
+    
+    def set_pet_held_item(self, pet_unique_id: str, item_id: Optional[str]) -> bool:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        if item_id is None:
+            cursor.execute('DELETE FROM pet_held_items WHERE pet_unique_id = ?', (pet_unique_id,))
+        else:
+            cursor.execute('SELECT id FROM items WHERE item_id = ?', (item_id,))
+            if not cursor.fetchone():
+                conn.close()
+                return False
+            cursor.execute('''
+                INSERT INTO pet_held_items (pet_unique_id, item_id) VALUES (?, ?)
+                ON CONFLICT(pet_unique_id) DO UPDATE SET item_id = ?
+            ''', (pet_unique_id, item_id, item_id))
+        conn.commit()
+        conn.close()
+        return True
+    
+    def add_forgotten_skill(self, pet_unique_id: str, skill_id: int):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT OR IGNORE INTO forgotten_skills (pet_unique_id, skill_id)
+            VALUES (?, ?)
+        ''', (pet_unique_id, skill_id))
+        conn.commit()
+        conn.close()
+    
+    def get_forgotten_skills(self, pet_unique_id: str) -> List[Dict]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            SELECT s.*, fs.forgotten_time
+            FROM forgotten_skills fs
+            JOIN skills s ON fs.skill_id = s.id
+            WHERE fs.pet_unique_id = ?
+            ORDER BY fs.forgotten_time DESC
+        ''', (pet_unique_id,))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def remove_forgotten_skill(self, pet_unique_id: str, skill_id: int) -> bool:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            DELETE FROM forgotten_skills
+            WHERE pet_unique_id = ? AND skill_id = ?
+        ''', (pet_unique_id, skill_id))
+        deleted = cursor.rowcount > 0
+        conn.commit()
+        conn.close()
+        return deleted
+    
+    def get_setting(self, key: str, default_value: str = None) -> Optional[str]:
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT setting_value FROM player_settings WHERE setting_key = ?', (key,))
+        row = cursor.fetchone()
+        conn.close()
+        return row['setting_value'] if row else default_value
+    
+    def set_setting(self, key: str, value: str):
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute('''
+            INSERT INTO player_settings (setting_key, setting_value) VALUES (?, ?)
+            ON CONFLICT(setting_key) DO UPDATE SET setting_value = ?
+        ''', (key, value, value))
+        conn.commit()
+        conn.close()

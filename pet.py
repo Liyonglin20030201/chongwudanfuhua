@@ -3,7 +3,7 @@ import json
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
-from config import MAX_AFFECTION, EVOLUTION_LEVEL_1, EVOLUTION_LEVEL_2
+from config import MAX_AFFECTION, EVOLUTION_LEVEL_1, EVOLUTION_LEVEL_2, PET_GENDERS, GENDER_NAMES
 from database import DatabaseManager
 from signals import GameSignals
 
@@ -48,6 +48,7 @@ class Pet:
         self.base_name = ''
         self.current_stage = 'base'
         self.pet_type = 'normal'
+        self.gender: str = 'genderless'
         
         self.level = 1
         self.exp = 0
@@ -62,6 +63,7 @@ class Pet:
         
         self.status_ailment = None
         self.is_hatching = False
+        self.held_item_id: Optional[str] = None
         
         self._db = DatabaseManager()
         self._signals = GameSignals()
@@ -92,6 +94,7 @@ class Pet:
         pet.base_name = base_name
         pet.current_stage = 'base'
         pet.pet_type = base_pet['base_pet_type']
+        pet.gender = random.choice(['male', 'female']) if random.random() < 0.8 else 'genderless'
         pet.level = 1
         pet.exp = 0
         pet.exp_to_next = 100
@@ -99,6 +102,7 @@ class Pet:
         pet.affection = 50
         pet.gene_sequence = gene_data
         pet.parent_genes = {}
+        pet.held_item_id = None
         
         pet.learned_skills = cls._generate_initial_skills(db, base_name, 1, 50)
         
@@ -106,6 +110,7 @@ class Pet:
             'nickname': pet.nickname,
             'base_name': pet.base_name,
             'current_stage': pet.current_stage,
+            'gender': pet.gender,
             'level': pet.level,
             'exp': pet.exp,
             'exp_to_next': pet.exp_to_next,
@@ -119,7 +124,8 @@ class Pet:
             'affection': pet.affection,
             'learned_skills': [s.to_dict() for s in pet.learned_skills],
             'gene_sequence': pet.gene_sequence,
-            'parent_genes': pet.parent_genes
+            'parent_genes': pet.parent_genes,
+            'held_item': pet.held_item_id
         }
         
         pet.unique_id = db.create_player_pet(pet_data)
@@ -176,6 +182,8 @@ class Pet:
         pet.nickname = pet_data['nickname']
         pet.base_name = pet_data['base_name']
         pet.current_stage = pet_data['current_stage']
+        pet.gender = pet_data.get('gender', 'genderless')
+        pet.held_item_id = pet_data.get('held_item')
         pet.level = pet_data['level']
         pet.exp = pet_data['exp']
         pet.exp_to_next = pet_data['exp_to_next']
@@ -214,6 +222,7 @@ class Pet:
         updates = {
             'nickname': self.nickname,
             'current_stage': self.current_stage,
+            'gender': self.gender,
             'level': self.level,
             'exp': self.exp,
             'exp_to_next': self.exp_to_next,
@@ -228,7 +237,8 @@ class Pet:
             'learned_skills': [s.to_dict() for s in self.learned_skills],
             'gene_sequence': self.gene_sequence,
             'parent_genes': self.parent_genes,
-            'status_ailment': self.status_ailment
+            'status_ailment': self.status_ailment,
+            'held_item': self.held_item_id
         }
         
         self._db.update_pet(self.unique_id, updates)
@@ -371,6 +381,7 @@ class Pet:
             'base_name': self.base_name,
             'current_stage': self.current_stage,
             'pet_type': self.pet_type,
+            'gender': self.gender,
             'level': self.level,
             'exp': self.exp,
             'exp_to_next': self.exp_to_next,
@@ -385,5 +396,153 @@ class Pet:
             },
             'affection': self.affection,
             'crit_chance': self.get_crit_chance(),
-            'status_ailment': self.status_ailment
+            'status_ailment': self.status_ailment,
+            'held_item_id': self.held_item_id
         }
+    
+    def get_gender_display(self) -> str:
+        return GENDER_NAMES.get(self.gender, '-')
+    
+    def can_breed_with(self, other: 'Pet') -> bool:
+        if self.unique_id == other.unique_id:
+            return False
+        if self.gender == 'genderless' or other.gender == 'genderless':
+            return False
+        if self.gender == other.gender:
+            return False
+        if self.base_name != other.base_name:
+            return False
+        return True
+    
+    def forget_skill(self, skill_index: int) -> bool:
+        if skill_index < 0 or skill_index >= len(self.learned_skills):
+            return False
+        
+        skill_to_forget = self.learned_skills[skill_index]
+        self._db.add_forgotten_skill(self.unique_id, skill_to_forget.skill_id)
+        
+        forgotten_skill = self.learned_skills.pop(skill_index)
+        skill_data = self._db.get_skill(forgotten_skill.skill_id)
+        skill_name = skill_data['name'] if skill_data else 'Unknown'
+        
+        self._signals.skill_forgotten.emit(self.unique_id, skill_name)
+        self.save()
+        return True
+    
+    def replace_skill(self, old_skill_index: int, new_skill_id: int) -> bool:
+        if old_skill_index < 0 or old_skill_index >= len(self.learned_skills):
+            return False
+        
+        skill_data = self._db.get_skill(new_skill_id)
+        if not skill_data:
+            return False
+        
+        already_learned = any(ls.skill_id == new_skill_id for ls in self.learned_skills)
+        if already_learned:
+            return False
+        
+        old_skill = self.learned_skills[old_skill_index]
+        self._db.add_forgotten_skill(self.unique_id, old_skill.skill_id)
+        
+        old_skill_data = self._db.get_skill(old_skill.skill_id)
+        old_skill_name = old_skill_data['name'] if old_skill_data else 'Unknown'
+        
+        new_skill = LearnedSkill(
+            skill_id=new_skill_id,
+            current_pp=skill_data['max_uses'],
+            max_pp=skill_data['max_uses']
+        )
+        self.learned_skills[old_skill_index] = new_skill
+        
+        self._signals.skill_replaced.emit(self.unique_id, old_skill_name, skill_data['name'])
+        self.save()
+        return True
+    
+    def get_forgotten_skills(self) -> List[Dict]:
+        return self._db.get_forgotten_skills(self.unique_id)
+    
+    def relearn_skill(self, skill_id: int) -> bool:
+        forgotten_skills = self.get_forgotten_skills()
+        can_relearn = any(s['id'] == skill_id for s in forgotten_skills)
+        
+        if not can_relearn:
+            return False
+        
+        if len(self.learned_skills) >= 4:
+            return False
+        
+        already_learned = any(ls.skill_id == skill_id for ls in self.learned_skills)
+        if already_learned:
+            return False
+        
+        skill_data = self._db.get_skill(skill_id)
+        if not skill_data:
+            return False
+        
+        new_skill = LearnedSkill(
+            skill_id=skill_id,
+            current_pp=skill_data['max_uses'],
+            max_pp=skill_data['max_uses']
+        )
+        self.learned_skills.append(new_skill)
+        
+        self._db.remove_forgotten_skill(self.unique_id, skill_id)
+        self._signals.skill_relearned.emit(self.unique_id, skill_data['name'])
+        self.save()
+        return True
+    
+    def add_new_skill(self, skill_id: int) -> Optional[int]:
+        skill_data = self._db.get_skill(skill_id)
+        if not skill_data:
+            return None
+        
+        already_learned = any(ls.skill_id == skill_id for ls in self.learned_skills)
+        if already_learned:
+            return None
+        
+        if len(self.learned_skills) < 4:
+            new_skill = LearnedSkill(
+                skill_id=skill_id,
+                current_pp=skill_data['max_uses'],
+                max_pp=skill_data['max_uses']
+            )
+            self.learned_skills.append(new_skill)
+            self._signals.skill_learned.emit(self.unique_id, skill_data['name'])
+            self.save()
+            return None
+        else:
+            return skill_id
+    
+    def get_held_item(self) -> Optional[Dict]:
+        if self.held_item_id:
+            return self._db.get_item(self.held_item_id)
+        return None
+    
+    def equip_held_item(self, item_id: str) -> bool:
+        from items import InventoryManager
+        inv = InventoryManager()
+        if inv.get_quantity(item_id) <= 0:
+            return False
+        
+        if self.held_item_id:
+            inv.add_item(self.held_item_id, 1)
+        
+        inv.remove_item(item_id, 1)
+        self.held_item_id = item_id
+        self._signals.held_item_changed.emit(self.unique_id, item_id)
+        self.save()
+        return True
+    
+    def unequip_held_item(self) -> bool:
+        if not self.held_item_id:
+            return False
+        
+        from items import InventoryManager
+        inv = InventoryManager()
+        inv.add_item(self.held_item_id, 1)
+        
+        old_item_id = self.held_item_id
+        self.held_item_id = None
+        self._signals.held_item_changed.emit(self.unique_id, None)
+        self.save()
+        return True
